@@ -1,0 +1,53 @@
+# 🔒 Environment variables (CRITICAL)
+
+.env
+.env.*
+!.env.example
+
+# 📦 Node modules
+
+node_modules/
+
+# 🧾 Logs
+
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# 🗂️ Runtime data
+
+pids
+*.pid
+*.seed
+*.pid.lock
+
+# 🧪 Coverage & testing
+
+coverage/
+.nyc_output/
+
+# 🛠️ Build output
+
+dist/
+build/
+
+# 🧹 OS files
+
+.DS_Store
+Thumbs.db
+
+# 🧑‍💻 IDE / Editor
+
+.vscode/
+.idea/
+*.swp
+
+# 🔐 Optional: local config
+
+config/local.json
+
+# 🚀 Optional: uploads (if you store files)
+
+uploads/
