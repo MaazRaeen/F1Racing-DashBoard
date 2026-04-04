@@ -13,7 +13,7 @@ const connectDB = async () => {
   } catch (error) {
     console.error(`MongoDB Connection Error: ${error.message}`);
     console.error("Please make sure your current IP address is whitelisted in MongoDB Atlas.");
-    process.exit(1);
+    console.warn("Starting backend in offline/degraded mode (without database).");
   }
 };
 

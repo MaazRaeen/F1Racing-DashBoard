@@ -2,8 +2,16 @@ import mongoose from 'mongoose';
 
 const messageSchema = new mongoose.Schema({
   user: {
-    type: String,
+    type: String, // Keep name for quick display
     required: true,
+  },
+  uId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+  },
+  team: {
+    type: String,
+    default: 'Independent'
   },
   message: {
     type: String,

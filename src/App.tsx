@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Activity, MessageSquare, Trophy, Users, Clock, Zap, Cloud, BarChart2, Send, Bot, User, Wind, Droplets } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { io } from 'socket.io-client';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -30,32 +31,16 @@ ChartJS.register(
 );
 
 const API_URL = 'http://localhost:5001/api';
+const SOCKET_URL = 'http://localhost:5001';
+
+// Initialize socket outside component to prevent multiple connections
+const socket = io(SOCKET_URL);
 
 interface ChatMessage {
   _id?: string;
   user: string;
   message: string;
   timestamp: string | Date;
-}
-
-interface RaceResult {
-  position: string;
-  Driver: {
-    givenName: string;
-    familyName: string;
-    driverId: string;
-  };
-  Constructor: {
-    name: string;
-  };
-  Time?: {
-    time: string;
-  };
-  FastestLap?: {
-    Time: {
-      time: string;
-    };
-  };
 }
 
 function App() {
@@ -66,7 +51,6 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [messageInput, setMessageInput] = useState('');
-  const [username, setUsername] = useState('Fan_' + Math.floor(Math.random() * 1000));
   const [aiPrediction, setAiPrediction] = useState<any>(null);
   const [weatherData, setWeatherData] = useState<any>(null);
   const [drivers, setDrivers] = useState<any[]>([]);
@@ -77,8 +61,70 @@ function App() {
   const [fansOnline, setFansOnline] = useState(Math.floor(Math.random() * (1500 - 1200 + 1) + 1200));
   const [countdown, setCountdown] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0 });
   const [telemetry, setTelemetry] = useState({ speed: 0, rpm: 0, gForce: 0, gear: 1 });
+  const [leaderboard, setLeaderboard] = useState<any[]>([]);
+  const [predictionForm, setPredictionForm] = useState({ p1: '', p2: '', p3: '' });
+  const [predictionStatus, setPredictionStatus] = useState('');
+  
+  // Auth state
+  const [user, setUser] = useState<any>(JSON.parse(localStorage.getItem('f1_user') || 'null'));
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authForm, setAuthForm] = useState({ username: '', password: '', selectedTeam: 'Independent' });
+  const [authError, setAuthError] = useState('');
   
   const chatContainerRef = useRef<HTMLDivElement>(null);
+
+  // Persist user
+  useEffect(() => {
+    if (user) {
+      localStorage.setItem('f1_user', JSON.stringify(user));
+    } else {
+      localStorage.removeItem('f1_user');
+    }
+  }, [user]);
+
+  // Auth Handlers
+  const handleAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    const endpoint = authMode === 'login' ? '/auth/login' : '/auth/register';
+    
+    try {
+      const response = await fetch(`${API_URL}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(authForm)
+      });
+      const data = await response.json();
+      
+      if (response.ok) {
+        setUser(data);
+      } else {
+        setAuthError(data.message || 'Authentication failed');
+      }
+    } catch (error) {
+      setAuthError('Connection error');
+    }
+  };
+
+  const handleLogout = () => {
+    setUser(null);
+    setAuthForm({ username: '', password: '', selectedTeam: 'Independent' });
+  };
+
+  // Socket.io integration
+  useEffect(() => {
+    socket.on('receive_message', (message: ChatMessage) => {
+      setChatMessages(prev => {
+        // Prevent duplicates if we already have it (from our own send)
+        if (prev.some(m => m._id === message._id)) return prev;
+        return [...prev, message];
+      });
+    });
+
+    return () => {
+      socket.off('receive_message');
+    };
+  }, []);
 
   // Live Telemetry Simulation
   useEffect(() => {
@@ -293,6 +339,23 @@ function App() {
     fetchConstructors();
   }, []);
 
+  // Fetch Leaderboard
+  const fetchLeaderboard = async () => {
+    try {
+      const response = await fetch(`${API_URL}/predictions/leaderboard`);
+      const data = await response.json();
+      setLeaderboard(data);
+    } catch (error) {
+      console.error("Error fetching leaderboard:", error);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'predictions') {
+      fetchLeaderboard();
+    }
+  }, [activeTab]);
+
   // Fetch race data for the selected race
   useEffect(() => {
     const fetchRaceData = async () => {
@@ -429,63 +492,47 @@ function App() {
   };
 
   // Handle chat message submission
-  const handleSendMessage = async (e: React.FormEvent, customMsg?: string) => {
+  const handleSendMessage = async (e: React.FormEvent | null, customMsg?: string) => {
     if (e) e.preventDefault();
     const msg = customMsg || messageInput;
-    if (!msg.trim()) return;
+    if (!msg.trim() || !user) return;
 
     const newMessage = {
-      user: username,
       message: msg,
-      timestamp: new Date()
     };
 
     try {
       const response = await fetch(`${API_URL}/messages`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${user.token}`
+        },
         body: JSON.stringify(newMessage)
       });
       const data = await response.json();
-      setChatMessages(prev => [...prev, data]);
-      if (!customMsg) setMessageInput('');
+      if (response.ok) {
+        console.info('Message sent successfully:', data._id);
+        setMessageInput('');
 
-      // Improved Bot response with typing simulation
-      if (msg.toLowerCase().includes('hello') || msg.toLowerCase().includes('hi')) {
-        setIsBotTyping(true);
-        setTimeout(async () => {
-          const botMsg = {
-            user: 'F1Bot',
-            message: `Hello ${username}! The current race telemetry looks exciting. Who are you rooting for?`,
-            timestamp: new Date()
-          };
-          const botRes = await fetch(`${API_URL}/messages`, {
+        // Trigger AI Bot if message is a question or explicitly mentions bot
+        if (msg.trim().endsWith('?') || msg.toLowerCase().includes('bot') || msg.toLowerCase().includes('ai')) {
+          setIsBotTyping(true);
+          const aiRes = await fetch(`${API_URL}/ai/ask`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(botMsg)
+            headers: { 
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${user.token}`
+            },
+            body: JSON.stringify({ prompt: msg })
           });
-          const botData = await botRes.json();
-          setChatMessages(prev => [...prev, botData]);
+          if (aiRes.ok) {
+             // Bot response is handled by Socket.io broadcast (receive_message)
+          }
           setIsBotTyping(false);
-        }, 1500);
-      } else if (msg.toLowerCase().includes('who will win') || msg.toLowerCase().includes('prediction') || msg.toLowerCase().includes('winner')) {
-        setIsBotTyping(true);
-        setTimeout(async () => {
-          const winner = aiPrediction?.predictions[0]?.name || "the fastest driver";
-          const botMsg = {
-            user: 'F1Bot',
-            message: `My sensors suggest ${winner} has the highest statistical probability of victory today!`,
-            timestamp: new Date()
-          };
-          const botRes = await fetch(`${API_URL}/messages`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(botMsg)
-          });
-          const botData = await botRes.json();
-          setChatMessages(prev => [...prev, botData]);
-          setIsBotTyping(false);
-        }, 2000);
+        }
+      } else if (response.status === 401) {
+        handleLogout();
       }
     } catch (error) {
       console.error("Error sending message:", error);
@@ -493,7 +540,38 @@ function App() {
   };
 
   const handleSendEmoji = (emoji: string) => {
-    handleSendMessage(null as any, emoji);
+    handleSendMessage(null, emoji);
+  };
+
+  const handlePredictionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) {
+      setPredictionStatus('Please login to submit predictions');
+      return;
+    }
+
+    try {
+      const response = await fetch(`${API_URL}/predictions`, {
+        method: 'POST',
+        headers: { 
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${user.token}`
+        },
+        body: JSON.stringify({
+          raceRound: selectedRace === 'last' ? races[races.length-1]?.round : selectedRace,
+          ...predictionForm
+        })
+      });
+      const data = await response.json();
+      if (response.ok) {
+        setPredictionStatus('Prediction locked in! Good luck.');
+        fetchLeaderboard();
+      } else {
+        setPredictionStatus(data.message || 'Submission failed');
+      }
+    } catch (error) {
+      setPredictionStatus('Connection error');
+    }
   };
 
   const formatTime = (date: Date) => {
@@ -570,7 +648,7 @@ function App() {
             onChange={(e) => setSelectedRace(e.target.value)}
           >
             <option value="last">Latest Race</option>
-            {races.map(race => (
+            {races.map((race: any) => (
               <option key={race.round} value={race.round}>
                 {race.raceName} - Round {race.round}
               </option>
@@ -692,7 +770,7 @@ function App() {
                   <div className="panel-content" style={{ padding: '0.5rem' }}>
                     {raceData && raceData.MRData.RaceTable.Races.length > 0 ? (
                       <ul className="leaderboard-list">
-                        {raceData.MRData.RaceTable.Races[0].Results.slice(0, 10).map((result: RaceResult) => (
+                        {raceData.MRData.RaceTable.Races[0].Results.slice(0, 10).map((result: any) => (
                           <li key={result.Driver.driverId} className="leaderboard-item">
                             <span className="position">{result.position}</span>
                             <span className="driver-name">{result.Driver.givenName} {result.Driver.familyName}</span>
@@ -914,86 +992,160 @@ function App() {
             animate={{ opacity: 1, scale: 1 }}
             className="predictions-container"
           >
-            <section className="ai-prediction panel">
-              <h2>
-                <Zap size={18} />
-                AI-Powered Race Intelligence
-              </h2>
-              <div className="panel-content">
-                {aiPrediction ? (
-                  <div className="prediction-content">
-                    <motion.div 
-                      initial={{ x: -20, opacity: 0 }}
-                      animate={{ x: 0, opacity: 1 }}
-                      className="next-race-info"
-                    >
-                      <h3>Predictions for {aiPrediction.nextRace ? aiPrediction.nextRace.raceName : 'Next Championship Race'}</h3>
-                      {aiPrediction.nextRace && (
-                        <p className="sub-text">Circuit: {aiPrediction.nextRace.Circuit.circuitName}, {aiPrediction.nextRace.Circuit.Location.country}</p>
-                      )}
-                    </motion.div>
-                    
-                    <div className="prediction-chart">
-                      <h4>Win Probability Analysis</h4>
-                      <div className="probability-bars">
-                        {aiPrediction.predictions.map((driver: any, index: number) => (
-                          <motion.div 
-                            key={index} 
-                            initial={{ width: 0, opacity: 0 }}
-                            animate={{ width: '100%', opacity: 1 }}
-                            transition={{ delay: index * 0.1 }}
-                            className="probability-item"
-                          >
-                            <div className="driver-info">
-                              <span className="driver-position">{index + 1}</span>
-                              <span className="driver-name">{driver.name}</span>
-                              <span className="driver-team" style={{ color: getTeamColor(driver.team) }}>{driver.team}</span>
-                            </div>
-                            <div className="probability-bar-container">
-                              <motion.div 
-                                className="probability-bar" 
-                                initial={{ width: 0 }}
-                                animate={{ width: `${driver.winProbability}%` }}
-                                transition={{ duration: 1, ease: 'easeOut', delay: 0.5 + (index * 0.1) }}
-                                style={{ 
-                                  backgroundColor: getTeamColor(driver.team),
-                                  boxShadow: `0 0 15px ${getTeamColor(driver.team)}44`
-                                }}
-                              />
-                              <span className="probability-value">{driver.winProbability}%</span>
-                            </div>
-                          </motion.div>
-                        ))}
+            <div className="predictions-grid-premium">
+              <section className="ai-prediction panel">
+                <h2>
+                  <Zap size={18} />
+                  AI-Powered Race Intelligence
+                </h2>
+                <div className="panel-content">
+                  {aiPrediction ? (
+                    <div className="prediction-content">
+                      <motion.div 
+                        initial={{ x: -20, opacity: 0 }}
+                        animate={{ x: 0, opacity: 1 }}
+                        className="next-race-info"
+                      >
+                        <h3>Predictions for {aiPrediction.nextRace ? aiPrediction.nextRace.raceName : 'Next Championship Race'}</h3>
+                        {aiPrediction.nextRace && (
+                          <p className="sub-text">Circuit: {aiPrediction.nextRace.Circuit.circuitName}, {aiPrediction.nextRace.Circuit.Location.country}</p>
+                        )}
+                      </motion.div>
+                      
+                      <div className="prediction-chart">
+                        <h4>Win Probability Analysis</h4>
+                        <div className="probability-bars">
+                          {aiPrediction.predictions.map((driver: any, index: number) => (
+                            <motion.div 
+                              key={index} 
+                              initial={{ width: 0, opacity: 0 }}
+                              animate={{ width: '100%', opacity: 1 }}
+                              transition={{ delay: index * 0.1 }}
+                              className="probability-item"
+                            >
+                              <div className="driver-info">
+                                <span className="driver-position">{index + 1}</span>
+                                <span className="driver-name">{driver.name}</span>
+                                <span className="driver-team" style={{ color: getTeamColor(driver.team) }}>{driver.team}</span>
+                              </div>
+                              <div className="probability-bar-container">
+                                <motion.div 
+                                  className="probability-bar" 
+                                  initial={{ width: 0 }}
+                                  animate={{ width: `${driver.winProbability}%` }}
+                                  transition={{ duration: 1, ease: 'easeOut', delay: 0.5 + (index * 0.1) }}
+                                  style={{ 
+                                    backgroundColor: getTeamColor(driver.team),
+                                    boxShadow: `0 0 15px ${getTeamColor(driver.team)}44`
+                                  }}
+                                />
+                                <span className="probability-value">{driver.winProbability}%</span>
+                              </div>
+                            </motion.div>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="prediction-insights">
+                        <h4>Strategic AI Insights</h4>
+                        <ul className="insights-list">
+                          <motion.li initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.8 }}>
+                            ● Performance Advantage: Based on current telemetry, {aiPrediction.predictions[0].name} shows a {aiPrediction.predictions[0].winProbability}% simulated performance edge.
+                          </motion.li>
+                          <motion.li initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 1.0 }}>
+                            ● Strategy Focus: Simulated sector deltas suggest {aiPrediction.predictions[1].team} has found a significant aerodynamic edge in high-speed corners.
+                          </motion.li>
+                        </ul>
                       </div>
                     </div>
-                    
-                    <div className="prediction-insights">
-                      <h4>Strategic AI Insights</h4>
-                      <ul className="insights-list">
-                        <motion.li initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.8 }}>
-                          Based on current telemetry, {aiPrediction.predictions[0].name} shows a {aiPrediction.predictions[0].winProbability}% performance advantage.
-                        </motion.li>
-                        <motion.li initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 1.0 }}>
-                          Track temperature trends favor {aiPrediction.predictions[2].name}'s tire management strategy.
-                        </motion.li>
-                        <motion.li initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 1.2 }}>
-                          High-speed sector comparisons suggest {aiPrediction.predictions[1].team} has found a significant aerodynamic edge.
-                        </motion.li>
-                      </ul>
+                  ) : (
+                    <div className="loading-prediction">
+                      <div className="loading-spinner"></div>
+                      <p>Running high-fidelity simulations...</p>
                     </div>
-                    
-                    <div className="prediction-disclaimer">
-                      <p>AI models analyze over 1,000 data points per second including historical lap times, sector deltas, and weather trends. Results represent statistical probability.</p>
+                  )}
+                </div>
+              </section>
+
+              <section className="user-prediction panel">
+                <h2>
+                  <Trophy size={18} />
+                  Community Podium Ballot
+                </h2>
+                <div className="panel-content">
+                  {!user ? (
+                    <div className="locked-prediction">
+                      <Zap size={40} className="locked-icon" />
+                      <p>Log in to participate in the Fan Fantasy League</p>
                     </div>
+                  ) : (
+                    <form onSubmit={handlePredictionSubmit} className="prediction-form-premium">
+                      <div className="prediction-input-group">
+                        <label>P1 Winner</label>
+                        <select 
+                          value={predictionForm.p1}
+                          onChange={(e) => setPredictionForm({...predictionForm, p1: e.target.value})}
+                          required
+                        >
+                          <option value="">Select Racer</option>
+                          {drivers.map((d: any) => <option key={d.driverId} value={d.familyName}>{d.familyName}</option>)}
+                        </select>
+                      </div>
+                      <div className="prediction-input-group">
+                        <label>P2 Runner-up</label>
+                        <select 
+                          value={predictionForm.p2}
+                          onChange={(e) => setPredictionForm({...predictionForm, p2: e.target.value})}
+                          required
+                        >
+                          <option value="">Select Racer</option>
+                          {drivers.map((d: any) => <option key={d.driverId} value={d.familyName}>{d.familyName}</option>)}
+                        </select>
+                      </div>
+                      <div className="prediction-input-group">
+                        <label>P3 Podium Finish</label>
+                        <select 
+                          value={predictionForm.p3}
+                          onChange={(e) => setPredictionForm({...predictionForm, p3: e.target.value})}
+                          required
+                        >
+                          <option value="">Select Racer</option>
+                          {drivers.map((d: any) => <option key={d.driverId} value={d.familyName}>{d.familyName}</option>)}
+                        </select>
+                      </div>
+                      <button type="submit" className="submit-prediction-btn">
+                        Lock in Prediction
+                      </button>
+                      {predictionStatus && <p className="prediction-status">{predictionStatus}</p>}
+                    </form>
+                  )}
+                </div>
+              </section>
+
+              <section className="leaderboard-panel panel">
+                <h2>
+                  <Users size={18} />
+                  Global Fan Leaderboard
+                </h2>
+                <div className="panel-content">
+                  <div className="leaderboard-table-premium">
+                    <div className="lb-header">
+                      <span>#</span>
+                      <span>Fan</span>
+                      <span>Team</span>
+                      <span>Points</span>
+                    </div>
+                    {leaderboard.map((lbUser: any, index: number) => (
+                      <div key={lbUser._id} className={`lb-row ${lbUser.username === user?.username ? 'is-self' : ''}`}>
+                        <span className="lb-rank">{index + 1}</span>
+                        <span className="lb-name">{lbUser.username}</span>
+                        <span className="lb-team" style={{ color: getTeamColor(lbUser.selectedTeam) }}>{lbUser.selectedTeam}</span>
+                        <span className="lb-points">{lbUser.points || 0}</span>
+                      </div>
+                    ))}
                   </div>
-                ) : (
-                  <div className="loading-prediction">
-                    <div className="loading-spinner"></div>
-                    <p>Processing Neural Race Simulations...</p>
-                  </div>
-                )}
-              </div>
-            </section>
+                </div>
+              </section>
+            </div>
           </motion.div>
         )}
 
@@ -1020,7 +1172,7 @@ function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {constructors.map((team, index) => (
+                  {constructors.map((team: any, index: number) => (
                     <motion.tr 
                       key={team.Constructor.constructorId}
                       initial={{ opacity: 0, y: 10 }}
@@ -1062,9 +1214,9 @@ function App() {
                 <label>Racer One</label>
                 <select 
                   value={driver1?.driverId || ''} 
-                  onChange={(e) => setDriver1(drivers.find(d => d.driverId === e.target.value))}
+                  onChange={(e) => setDriver1(drivers.find((d: any) => d.driverId === e.target.value))}
                 >
-                  {drivers.map(d => <option key={d.driverId} value={d.driverId}>{d.familyName}</option>)}
+                  {drivers.map((d: any) => <option key={d.driverId} value={d.driverId}>{d.familyName}</option>)}
                 </select>
               </div>
               <div className="battle-vs">VS</div>
@@ -1072,9 +1224,9 @@ function App() {
                 <label>Racer Two</label>
                 <select 
                   value={driver2?.driverId || ''} 
-                  onChange={(e) => setDriver2(drivers.find(d => d.driverId === e.target.value))}
+                  onChange={(e) => setDriver2(drivers.find((d: any) => d.driverId === e.target.value))}
                 >
-                  {drivers.map(d => <option key={d.driverId} value={d.driverId}>{d.familyName}</option>)}
+                  {drivers.map((d: any) => <option key={d.driverId} value={d.driverId}>{d.familyName}</option>)}
                 </select>
               </div>
             </div>
@@ -1134,7 +1286,7 @@ function App() {
             
             <div className="racers-grid">
               {drivers.length > 0 ? (
-                drivers.map((driver, index) => (
+                drivers.map((driver: any, index: number) => (
                   <motion.div 
                     key={driver.driverId}
                     initial={{ opacity: 0, y: 30 }}
@@ -1177,98 +1329,156 @@ function App() {
           <motion.div 
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
-            className="chat-container-premium"
+            className="chat-premium"
           >
             <div className="chat-header-premium">
-              <div className="chat-status">
-                <div className="status-indicator"></div>
-                <span>{fansOnline.toLocaleString()} Fans Online</span>
+              <div className="chat-title">
+                <MessageSquare size={18} />
+                <span>TECHNICAL FAN CHAT</span>
               </div>
-              <h2>
-                <MessageSquare size={20} />
-                F1 Fan Community
-              </h2>
+              <div className="chat-meta">
+                <span className="online-count">
+                  <div className="pulse-dot"></div>
+                  {fansOnline} FANS LIVE
+                </span>
+                {user && (
+                  <button onClick={handleLogout} className="logout-btn-mini">
+                    Logout
+                  </button>
+                )}
+              </div>
             </div>
-            
-            <div className="chat-panel-premium">
-              <div className="chat-messages-premium" ref={chatContainerRef}>
-                <AnimatePresence initial={false}>
-                  {chatMessages.map((msg, index) => (
-                    <motion.div 
-                      key={msg._id || index}
-                      initial={{ opacity: 0, x: msg.user === username ? 50 : -50, scale: 0.9 }}
-                      animate={{ opacity: 1, x: 0, scale: 1 }}
-                      transition={{ type: 'spring', stiffness: 260, damping: 20 }}
-                      className={`message-wrapper ${msg.user === username ? 'user' : 'other'}`}
-                    >
-                      <div className={`message-bubble ${msg.user === 'F1Bot' ? 'bot' : ''}`}>
-                        <div className="message-info">
-                          <span className="user-name">
-                            {msg.user === 'F1Bot' ? <Bot size={14} className="bot-icon" /> : <User size={14} />}
-                            {msg.user}
-                          </span>
-                          <span className="message-time-premium">
-                            {formatTime(new Date(msg.timestamp))}
-                          </span>
-                        </div>
-                        <div className="message-text">{msg.message}</div>
-                      </div>
-                    </motion.div>
-                  ))}
-                  {isBotTyping && (
-                    <motion.div 
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="message-wrapper other"
-                    >
-                      <div className="message-bubble bot typing-bubble">
-                        <div className="typing-indicator">
-                          <span></span><span></span><span></span>
-                        </div>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-              
-              <div className="chat-footer-premium">
-                <div className="emoji-bar">
-                  {['🏎️', '🏁', '🏆', '🔥', '👏', '😮'].map(emoji => (
-                    <button 
-                      key={emoji} 
-                      type="button" 
-                      onClick={() => handleSendEmoji(emoji)}
-                      className="emoji-btn"
-                    >
-                      {emoji}
-                    </button>
-                  ))}
+
+            {!user ? (
+              <div className="auth-container-premium">
+                <div className="auth-tabs">
+                  <button 
+                    className={authMode === 'login' ? 'active' : ''} 
+                    onClick={() => setAuthMode('login')}
+                  >
+                    Login
+                  </button>
+                  <button 
+                    className={authMode === 'register' ? 'active' : ''} 
+                    onClick={() => setAuthMode('register')}
+                  >
+                    Register
+                  </button>
                 </div>
-                <form className="chat-form-premium" onSubmit={handleSendMessage}>
-                  <div className="input-group-premium">
-                    <input
-                      type="text"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Username"
-                      className="name-input-premium"
-                    />
-                    <div className="message-input-wrapper">
-                      <input
-                        type="text"
-                        value={messageInput}
-                        onChange={(e) => setMessageInput(e.target.value)}
-                        placeholder="Share your thoughts..."
-                        className="msg-input-premium"
-                      />
-                      <button type="submit" className="send-btn-premium" disabled={!messageInput.trim()}>
-                        <Send size={20} />
-                      </button>
-                    </div>
-                  </div>
+                <form onSubmit={handleAuth} className="auth-form-premium">
+                  <input 
+                    type="text" 
+                    placeholder="Username" 
+                    value={authForm.username}
+                    onChange={(e) => setAuthForm({...authForm, username: e.target.value})}
+                    required
+                  />
+                  <input 
+                    type="password" 
+                    placeholder="Password" 
+                    value={authForm.password}
+                    onChange={(e) => setAuthForm({...authForm, password: e.target.value})}
+                    required
+                  />
+                  {authMode === 'register' && (
+                    <select 
+                      value={authForm.selectedTeam}
+                      onChange={(e) => setAuthForm({...authForm, selectedTeam: e.target.value})}
+                    >
+                      <option value="Independent">Select Team Support</option>
+                      <option value="Red Bull">Red Bull Racing</option>
+                      <option value="Ferrari">Scuderia Ferrari</option>
+                      <option value="Mercedes">Mercedes-AMG</option>
+                      <option value="McLaren">McLaren F1</option>
+                      <option value="Aston Martin">Aston Martin</option>
+                      <option value="Alpine">Alpine F1</option>
+                    </select>
+                  )}
+                  <button type="submit" className="auth-submit-btn">
+                    {authMode === 'login' ? 'Join Dashboard' : 'Create Fan Profile'}
+                  </button>
+                  {authError && <p className="auth-error">{authError}</p>}
                 </form>
               </div>
-            </div>
+            ) : (
+              <>
+                <div className="chat-body-premium" ref={chatContainerRef}>
+                  <AnimatePresence initial={false}>
+                    {chatMessages.map((msg: any) => (
+                      <motion.div 
+                        key={msg._id} 
+                        initial={{ opacity: 0, x: msg.user === user.username ? 20 : -20, scale: 0.9 }}
+                        animate={{ opacity: 1, x: 0, scale: 1 }}
+                        transition={{ type: 'spring', stiffness: 260, damping: 20 }}
+                        className={`message-wrapper ${msg.user === user.username ? 'user' : 'other'}`}
+                      >
+                        <div className={`message-bubble ${msg.user === 'F1Bot' ? 'bot' : ''}`}>
+                          <div className="message-info">
+                            <span className="user-name">
+                              {msg.user === 'F1Bot' ? <Bot size={14} className="bot-icon" /> : <User size={14} />}
+                              {msg.user}
+                              {msg.team && msg.team !== 'Independent' && (
+                                <span className="team-badge-mini" style={{ color: getTeamColor(msg.team) }}>
+                                  [{msg.team}]
+                                </span>
+                              )}
+                            </span>
+                            <span className="message-time-premium">
+                              {formatTime(new Date(msg.timestamp))}
+                            </span>
+                          </div>
+                          <div className="message-text">{msg.message}</div>
+                        </div>
+                      </motion.div>
+                    ))}
+                    {isBotTyping && (
+                      <motion.div 
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="message-wrapper other"
+                      >
+                        <div className="message-bubble bot typing-bubble">
+                          <div className="typing-indicator">
+                            <span></span><span></span><span></span>
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+                
+                <div className="chat-footer-premium">
+                  <div className="emoji-bar">
+                    {['🏎️', '🏁', '🏆', '🔥', '👏', '😮'].map(emoji => (
+                      <button 
+                        key={emoji} 
+                        type="button" 
+                        onClick={() => handleSendEmoji(emoji)}
+                        className="emoji-btn"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                  <form className="chat-form-premium" onSubmit={handleSendMessage}>
+                    <div className="input-group-premium">
+                      <div className="message-input-wrapper">
+                        <input
+                          type="text"
+                          value={messageInput}
+                          onChange={(e) => setMessageInput(e.target.value)}
+                          placeholder="Share your thoughts..."
+                          className="msg-input-premium"
+                        />
+                        <button type="submit" className="send-btn-premium" disabled={!messageInput.trim()}>
+                          <Send size={20} />
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </div>
+              </>
+            )}
           </motion.div>
         )}
       </main>
