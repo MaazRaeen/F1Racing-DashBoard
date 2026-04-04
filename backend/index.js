@@ -1,12 +1,21 @@
 import express from 'express';
 import dotenv from 'dotenv';
 import cors from 'cors';
+import { createServer } from 'http';
+import { Server } from 'socket.io';
 import connectDB from './db.js';
 import Message from './models/Message.js';
 
 dotenv.config();
 
 const app = express();
+const httpServer = createServer(app);
+const io = new Server(httpServer, {
+  cors: {
+    origin: "*",
+    methods: ["GET", "POST"]
+  }
+});
 
 // Middleware
 app.use(cors());
@@ -37,10 +46,21 @@ app.post('/api/messages', async (req, res) => {
 
   try {
     const savedMessage = await newMessage.save();
+    // Broadcast to all connected clients
+    io.emit('receive_message', savedMessage);
     res.status(201).json(savedMessage);
   } catch (error) {
     res.status(400).json({ message: error.message });
   }
+});
+
+// Socket logic
+io.on('connection', (socket) => {
+  console.log('User connected:', socket.id);
+  
+  socket.on('disconnect', () => {
+    console.log('User disconnected');
+  });
 });
 
 const PORT = process.env.PORT || 5001;
@@ -50,7 +70,7 @@ const startServer = async () => {
   try {
     await connectDB();
     
-    app.listen(PORT, () => {
+    httpServer.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
     });
   } catch (err) {
